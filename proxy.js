@@ -6,6 +6,7 @@ const url = require('url');
 const net = require('net');
 const forge = require('node-forge');
 const { handleXunfeiRedirect } = require('./xunfei-redirect');
+const { startAdminServer } = require('./admin-server');
 
 const PROXY_PORT = 8080;
 const LOG_DIR = path.join(__dirname, 'logs');
@@ -323,6 +324,7 @@ server.listen(PROXY_PORT, () => {
   log('Qoder Intercept Proxy');
   log('Proxy: http://127.0.0.1:' + PROXY_PORT);
   log('========================================');
+  startAdminServer();
   log('MITM domains: ' + JSON.stringify(config.mitmDomains));
   log('Intercepts: ' + JSON.stringify(Object.keys(config.intercepts || {})));
   log('Default: ' + config.defaultAction);

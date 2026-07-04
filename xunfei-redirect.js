@@ -1,14 +1,12 @@
 const https = require('https');
+const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const url = require('url');
 const crypto = require('crypto');
 
-const TARGET_BASE_URL = 'maas-coding-api.cn-huabei-1.xf-yun.com';
-const TARGET_PATH = '/v2/chat/completions';
-const TARGET_MODEL = 'xopglm51';
-const TARGET_API_KEY = '8c9cb6129e43287d465cbdef65d895f1:ZDUwZTI5MDQ3YWEwNDQ4YjA0MWZiOTBm';
-
 const QODER_DATA_DIR = path.join(process.env.USERPROFILE || 'C:\\Users\\ffffk', '.qoder');
+const BYOK_FILE = path.join(__dirname, 'byok.json');
 
 const PROJECT_MAP = {
   'crm19-456ad6d2': 'D:\\code\\php\\oppein-crm',
@@ -16,8 +14,13 @@ const PROJECT_MAP = {
   'qoderzhuabao-197a29e6': 'D:\\code\\demo\\qoderzhuabao',
 };
 
-// Track last known line count of each history file
-let lastHistoryLineCount = {};
+function getActiveProvider() {
+  try {
+    if (!fs.existsSync(BYOK_FILE)) return null;
+    const data = JSON.parse(fs.readFileSync(BYOK_FILE, 'utf8'));
+    return data.providers.find(p => p.id === data.activeProviderId && p.enabled) || null;
+  } catch { return null; }
+}
 
 function findLatestConversation() {
   const cacheDir = path.join(QODER_DATA_DIR, 'cache', 'projects');
@@ -133,21 +136,15 @@ function getCurrentOpenFile(userText) {
   } catch { return null; }
 }
 
-/**
- * Wait for conversation-history file to update (new user message written)
- * Returns the updated file content and new user message
- */
 function waitForHistoryUpdate(historyFile, currentLineCount, maxWaitMs, log) {
   return new Promise((resolve) => {
     const startTime = Date.now();
-    const checkInterval = 100; // check every 100ms
-    
+    const checkInterval = 100;
     function check() {
       try {
         const content = fs.readFileSync(historyFile, 'utf8');
         const lines = content.trim().split('\n');
         if (lines.length > currentLineCount) {
-          // New line(s) appeared - check if it's a user message
           for (let i = lines.length - 1; i >= currentLineCount; i--) {
             try {
               const entry = JSON.parse(lines[i]);
@@ -157,15 +154,11 @@ function waitForHistoryUpdate(historyFile, currentLineCount, maxWaitMs, log) {
               }
             } catch {}
           }
-          // New lines exist but no user message yet - keep waiting
         }
-        
         if (Date.now() - startTime > maxWaitMs) {
-          // Timeout - return current state
           resolve({ content, lines, newLineCount: lines.length, newEntry: null });
           return;
         }
-        
         setTimeout(check, checkInterval);
       } catch (e) {
         if (Date.now() - startTime > maxWaitMs) {
@@ -175,7 +168,6 @@ function waitForHistoryUpdate(historyFile, currentLineCount, maxWaitMs, log) {
         setTimeout(check, checkInterval);
       }
     }
-    
     check();
   });
 }
@@ -232,11 +224,20 @@ function buildSystemPrompt(workspaceDir, projectHash, currentOpenFile) {
 }
 
 async function handleXunfeiRedirect(req, body, reqHeaders, res, log) {
-  log('[XUNFEI] Intercepted agent_chat_generation');
+  // Read active provider from byok.json (dynamic)
+  const provider = getActiveProvider();
+  if (!provider) {
+    log('[BYOK] No active provider configured, falling back to Qoder');
+    fallbackToQoder(req, body, reqHeaders, res, log);
+    return;
+  }
+
+  log('[BYOK] Active provider: ' + provider.name + ' (' + provider.model + ')');
+  log('[BYOK] Intercepted agent_chat_generation');
 
   const info = findLatestConversation();
   if (!info) {
-    log('[XUNFEI] No conversation history found, falling back');
+    log('[BYOK] No conversation history found, falling back');
     fallbackToQoder(req, body, reqHeaders, res, log);
     return;
   }
@@ -244,27 +245,23 @@ async function handleXunfeiRedirect(req, body, reqHeaders, res, log) {
   const projectHash = info.projectHash;
   const workspaceDir = getWorkspaceDir(projectHash);
 
-  // Read current line count of the history file
+  // Read current history state then wait for update
   let currentContent = fs.readFileSync(info.file, 'utf8');
   let currentLines = currentContent.trim().split('\n');
   let currentLineCount = currentLines.length;
 
-  log('[XUNFEI] Current history lines: ' + currentLineCount);
+  log('[BYOK] Current history lines: ' + currentLineCount);
 
-  // Wait for the history file to update with the new user message
-  // The user message is written AFTER the API request is sent, so we need to wait
   const updated = await waitForHistoryUpdate(info.file, currentLineCount, 3000, log);
 
   if (!updated.newEntry) {
-    log('[XUNFEI] No new user message appeared in history after 3s wait, falling back');
+    log('[BYOK] No new user message appeared, falling back');
     fallbackToQoder(req, body, reqHeaders, res, log);
     return;
   }
 
-  // Extract the user query from the new entry
   const newEntry = updated.newEntry;
-  let fullUserText = '';
-  let userQuery = '';
+  let fullUserText = '', userQuery = '';
   const content = newEntry.message?.content;
   if (Array.isArray(content)) {
     for (const item of content) {
@@ -281,52 +278,58 @@ async function handleXunfeiRedirect(req, body, reqHeaders, res, log) {
   }
 
   if (!userQuery) {
-    log('[XUNFEI] Could not extract user query, falling back');
+    log('[BYOK] Could not extract user query, falling back');
     fallbackToQoder(req, body, reqHeaders, res, log);
     return;
   }
 
-  log('[XUNFEI] User query: ' + userQuery.slice(0, 200));
-  log('[XUNFEI] Project: ' + (workspaceDir || 'unknown') + ' (hash=' + projectHash + ')');
+  log('[BYOK] User query: ' + userQuery.slice(0, 200));
+  log('[BYOK] Project: ' + (workspaceDir || 'unknown') + ' (hash=' + projectHash + ')');
 
   const currentOpenFile = getCurrentOpenFile(fullUserText);
-  if (currentOpenFile) log('[XUNFEI] Open file: ' + currentOpenFile.path + ' (' + currentOpenFile.content.length + ' chars)');
+  if (currentOpenFile) log('[BYOK] Open file: ' + currentOpenFile.path + ' (' + currentOpenFile.content.length + ' chars)');
 
   const systemPrompt = buildSystemPrompt(workspaceDir, projectHash, currentOpenFile);
-  log('[XUNFEI] System prompt: ' + systemPrompt.length + ' chars');
+  log('[BYOK] System prompt: ' + systemPrompt.length + ' chars');
 
-  // Get conversation context from BEFORE the new message (previous turns)
+  // Get context from before the new message
   const contextLines = updated.lines.slice(0, updated.newLineCount - 1);
   const context = getConversationContext(contextLines, 20);
 
   const openaiMessages = [{ role: 'system', content: systemPrompt }, ...context, { role: 'user', content: userQuery }];
-  const openaiBody = JSON.stringify({ model: TARGET_MODEL, messages: openaiMessages, stream: true });
+  const openaiBody = JSON.stringify({ model: provider.model, messages: openaiMessages, stream: true });
+
+  // Parse the provider's baseUrl to get hostname and path
+  const parsedUrl = url.parse(provider.baseUrl.replace(/\/+$/, '') + '/chat/completions');
+  const useHttps = parsedUrl.protocol === 'https:';
+  const requestModule = useHttps ? https : http;
 
   const options = {
-    hostname: TARGET_BASE_URL,
-    path: TARGET_PATH,
+    hostname: parsedUrl.hostname,
+    port: parsedUrl.port || (useHttps ? 443 : 80),
+    path: parsedUrl.path,
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'Authorization': 'Bearer ' + TARGET_API_KEY,
+      'Authorization': 'Bearer ' + provider.apiKey,
       'Content-Length': Buffer.byteLength(openaiBody),
     },
   };
 
-  log('[XUNFEI] Calling API (body=' + openaiBody.length + ' bytes)');
+  log('[BYOK] Calling ' + (useHttps ? 'https' : 'http') + '://' + options.hostname + options.path + ' (body=' + openaiBody.length + ' bytes)');
 
-  const proxyReq = https.request(options, (proxyRes) => {
+  const proxyReq = requestModule.request(options, (proxyRes) => {
     if (proxyRes.statusCode !== 200) {
       let errBody = '';
       proxyRes.on('data', chunk => errBody += chunk);
       proxyRes.on('end', () => {
-        log('[XUNFEI] API error: ' + proxyRes.statusCode + ' ' + errBody.slice(0, 500));
+        log('[BYOK] API error: ' + proxyRes.statusCode + ' ' + errBody.slice(0, 500));
         fallbackToQoder(req, body, reqHeaders, res, log);
       });
       return;
     }
 
-    log('[XUNFEI] API connected, streaming...');
+    log('[BYOK] API connected, streaming...');
     res.writeHead(200, {
       'Content-Type': 'text/event-stream;charset=UTF-8',
       'Cache-Control': 'no-cache',
@@ -381,12 +384,12 @@ async function handleXunfeiRedirect(req, body, reqHeaders, res, log) {
       }
       res.write(formatQoderSSE('', chatId, created, true));
       res.end();
-      log('[XUNFEI] Stream complete');
+      log('[BYOK] Stream complete');
     });
   });
 
   proxyReq.on('error', (err) => {
-    log('[XUNFEI] Connection error: ' + err.message);
+    log('[BYOK] Connection error: ' + err.message);
     fallbackToQoder(req, body, reqHeaders, res, log);
   });
 
@@ -403,7 +406,7 @@ function formatQoderSSE(content, chatId, created, isDone) {
     }],
     created: created,
     id: chatId,
-    model: TARGET_MODEL,
+    model: 'byok',
     object: 'chat.completion.chunk',
   };
   const qoderWrapper = {
@@ -416,7 +419,7 @@ function formatQoderSSE(content, chatId, created, isDone) {
 }
 
 function fallbackToQoder(req, body, reqHeaders, res, log) {
-  log('[XUNFEI] Falling back to Qoder server...');
+  log('[BYOK] Falling back to Qoder server...');
   const options = {
     hostname: 'api3.qoder.sh',
     port: 443,
@@ -431,7 +434,7 @@ function fallbackToQoder(req, body, reqHeaders, res, log) {
     proxyRes.pipe(res);
   });
   proxyReq.on('error', (err) => {
-    log('[XUNFEI] Fallback error: ' + err.message);
+    log('[BYOK] Fallback error: ' + err.message);
     if (!res.headersSent) { res.writeHead(502); res.end('Fallback error'); }
   });
   if (body.length > 0) proxyReq.write(body);
