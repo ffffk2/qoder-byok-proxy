@@ -1,0 +1,29 @@
+﻿{
+  "code": "200",
+  "message": "success",
+  "data": {
+    "models": [
+      {
+        "id": "qwen-max",
+        "name": "Qwen Max",
+        "description": "Qwen Max model",
+        "type": "chat",
+        "enabled": true
+      },
+      {
+        "id": "qwen-plus",
+        "name": "Qwen Plus",
+        "description": "Qwen Plus model",
+        "type": "chat",
+        "enabled": true
+      },
+      {
+        "id": "qwen-turbo",
+        "name": "Qwen Turbo",
+        "description": "Qwen Turbo model",
+        "type": "chat",
+        "enabled": true
+      }
+    ]
+  }
+}

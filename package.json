@@ -1,0 +1,13 @@
+{
+  "name": "qoder-cn-catch",
+  "version": "1.0.0",
+  "description": "Qoder API proxy - log and forward requests",
+  "main": "proxy.js",
+  "scripts": {
+    "start": "node proxy.js"
+  },
+  "dependencies": {
+    "node-forge": "^1.4.0",
+    "zstd-codec": "^0.1.5"
+  }
+}

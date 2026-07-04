@@ -1,0 +1,12 @@
+﻿{
+  "request_id": "mock-12345",
+  "output": {
+    "predictions": [
+      {
+        "code": "// mock completion",
+        "probability": 0.95,
+        "type": "completion"
+      }
+    ]
+  }
+}

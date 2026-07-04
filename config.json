@@ -1,0 +1,9 @@
+{
+  "mitmDomains": ["api3.qoder.sh", "repo2.qoder.sh"],
+  "intercepts": {
+    "/algo/api/v2/service/pro/sse/agent_chat_generation": {
+      "action": "xunfei-redirect"
+    }
+  },
+  "defaultAction": "forward"
+}
